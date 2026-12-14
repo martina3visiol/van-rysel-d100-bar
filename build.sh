@@ -24,7 +24,7 @@ xcrun lipo -create build/D100Bar-arm64 build/D100Bar-x86_64 -output "$app/Conten
 architectures=$(xcrun lipo -archs "$app/Contents/MacOS/D100Bar")
 [[ " $architectures " == *" arm64 "* && " $architectures " == *" x86_64 "* ]]
 cp Info.plist "$app/Contents/Info.plist"
-cp "$icon" "$app/Contents/Resources/D100Icon.icns"
+cp "$icon" "$app/Contents/Resources/AppIcon.icns"
 cp LICENSE "$app/Contents/Resources/LICENSE"
 
 codesign --force --sign - --identifier it.traininglife.D100Bar "$app"

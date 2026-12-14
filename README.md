@@ -4,7 +4,7 @@ D100 Bar is a macOS menu bar app for controlling a Van Rysel D100 trainer over B
 
 ## Download
 
-Download [D100 Bar 1.2.2 for macOS](https://github.com/martina3visiol/van-rysel-d100-bar/releases/download/v1.2.2/D100Bar-1.2.2-macOS-universal.dmg), open the disk image, and drag **D100 Bar** into **Applications**. Launch the app and click the trainer icon in the menu bar.
+Download [D100 Bar 1.2.4 for macOS](https://github.com/martina3visiol/van-rysel-d100-bar/releases/download/v1.2.4/D100Bar-1.2.4-macOS-universal.dmg), open the disk image, and drag **D100 Bar** into **Applications**. Launch the app and click the trainer icon in the menu bar.
 
 The disk image contains an ad hoc-signed build. This release has no Developer ID signature or Apple notarization, so Gatekeeper can block it on first launch. See [Apple's guidance for opening downloaded apps](https://support.apple.com/en-us/102445), or build the app locally from source.
 
@@ -50,7 +50,7 @@ During the ride, Zwift shows power from your meter and D100 Bar shows power repo
 | :---: | :---: |
 | <img src="docs/screenshots/zwift-erg-panel.png" alt="D100 Bar setting an ERG target of 140 W over Zwift" width="460"> | <img src="docs/screenshots/zwift-erg-toast.png" alt="D100 Bar overlay confirming a 130 W target over Zwift" width="460"> |
 
-These screenshots were cropped and redacted to remove personal details.
+These screenshots were cropped and redacted to remove personal details. The panel capture shows the updated trainer glyph.
 
 ## Controls
 

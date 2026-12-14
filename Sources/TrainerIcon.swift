@@ -25,6 +25,15 @@ enum TrainerIcon {
             frame.line(to: NSPoint(x: 2, y: 20.2))
             frame.line(to: NSPoint(x: 7.3, y: 13.8))
             frame.close()
+
+            NSBezierPath(ovalIn: NSRect(x: 3.8, y: 9.5, width: 9, height: 9)).fill()
+            if let context = NSGraphicsContext.current?.cgContext {
+                context.saveGState()
+                context.setBlendMode(.destinationOut)
+                frame.lineWidth = 1.45
+                frame.stroke()
+                context.restoreGState()
+            }
             frame.fill()
 
             let flywheel = NSBezierPath(ovalIn: NSRect(x: 8.5, y: 1.1, width: 12.5, height: 12.5))
