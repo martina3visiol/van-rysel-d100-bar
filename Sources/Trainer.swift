@@ -23,15 +23,22 @@ final class Trainer: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     }
 
     private let ftmsService = CBUUID(string: "1826")
+    private let cyclingPowerService = CBUUID(string: "1818")
     private let deviceInfo = CBUUID(string: "180A")
+    private let rangeCache = FTMS.RangeCache(preferences: .standard)
     private var central: CBCentralManager?
     private var device: CBPeripheral?
+    private var trainerModel: String?
+    private var joinedExistingLink = false
     private var discoveryEnd: Date?
     private var rejectedDevices: Set<UUID> = []
     private var pendingFTMS: CBService?
+    private var pendingModelRead: CBCharacteristic?
+    private var sharedProfile: FTMS.SharedD100Profile?
     private var controlPoint: CBCharacteristic?
     private var targetFeatures: UInt16?
     private var controlSubscribed = false
+    private var telemetrySubscribed = false
     private var completedRanges = Set<String>()
     private var ownsControl = false
     private var started = false
@@ -210,36 +217,21 @@ final class Trainer: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
 
     private func close(_ message: String) {
         deadline?.invalidate()
-        telemetryExpiry?.invalidate()
         central?.stopScan()
-        if let device { central?.cancelPeripheralConnection(device) }
-        device = nil
+        ready = false
+        clearCandidate()
         discoveryEnd = nil
         rejectedDevices.removeAll()
-        pendingFTMS = nil
-        controlPoint = nil
-        targetFeatures = nil
-        controlSubscribed = false
-        completedRanges.removeAll()
         inFlight = nil
         queue.removeAll()
         activeRequest = nil
         queuedPower = nil
         ownsControl = false
         started = false
-        ready = false
         connecting = false
         busy = false
         closing = false
         target = nil
-        power = nil
-        speed = nil
-        cadence = nil
-        powerRange = nil
-        resistanceRange = nil
-        inclinationRange = nil
-        deviceName = nil
-        firmware = nil
         status = message
         let completion = afterClose
         afterClose = nil
@@ -247,26 +239,97 @@ final class Trainer: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     }
 
     private func markReady() {
-        guard !ready, controlSubscribed, let targetFeatures, completedRanges.count == 3 else { return }
-        if targetFeatures & (1 << 2) == 0 { resistanceRange = nil }
-        if targetFeatures & (1 << 3) == 0 { powerRange = nil }
-        if targetFeatures & (1 << 13) == 0 { inclinationRange = nil }
+        guard !ready else { return }
+        if joinedExistingLink {
+            guard telemetrySubscribed, sharedProfile == nil || controlSubscribed else { return }
+        } else {
+            guard controlSubscribed, let targetFeatures, completedRanges.count == 3 else { return }
+            if targetFeatures & (1 << 2) == 0 { resistanceRange = nil }
+            if targetFeatures & (1 << 3) == 0 { powerRange = nil }
+            if targetFeatures & (1 << 13) == 0 { inclinationRange = nil }
+            if let device {
+                let measured = FTMS.SharedD100Profile(power: powerRange, resistance: resistanceRange,
+                                                      inclination: inclinationRange)
+                rangeCache.save(measured, for: device.identifier, model: trainerModel, firmware: firmware)
+            }
+        }
         deadline?.invalidate()
         connecting = false
         ready = true
-        status = "Ready"
+        if joinedExistingLink {
+            status = sharedProfile == nil ? "Shared Bluetooth · Read only" : "Ready · Shared Bluetooth"
+        } else {
+            status = "Ready"
+        }
     }
 
-    private func scanForTrainer() {
+    private func findTrainer(checkConnected: Bool = true) {
+        guard let central else { return }
         let end = discoveryEnd ?? Date(timeIntervalSinceNow: 15)
         discoveryEnd = end
         let remaining = end.timeIntervalSinceNow
-        let message = "D100 not found. Check power and close other trainer apps."
+        let message = "D100 not found. Check power and disconnect it from other devices."
         guard remaining > 0 else { close(message); return }
+        if checkConnected {
+            let connected = central.retrieveConnectedPeripherals(withServices: [ftmsService, cyclingPowerService])
+            if let trainer = connected.first(where: {
+                !rejectedDevices.contains($0.identifier) && TrainerIdentity.isCandidate($0.name ?? "")
+            }), let name = trainer.name {
+                connect(to: trainer, name: name, sharingLink: true)
+                return
+            }
+        }
         status = "Looking for Van Rysel D100…"
         // Some D100 units omit the FTMS service from their advertising packets.
-        central?.scanForPeripherals(withServices: nil)
+        central.scanForPeripherals(withServices: nil)
         setDeadline(remaining) { [weak self] in self?.close(message) }
+    }
+
+    private func connect(to peripheral: CBPeripheral, name: String, sharingLink: Bool) {
+        guard let central else { return }
+        central.stopScan()
+        device = peripheral
+        deviceName = name
+        joinedExistingLink = sharingLink
+        peripheral.delegate = self
+        status = sharingLink ? "Joining the Mac’s D100 Bluetooth connection…" : "Connecting to \(name)…"
+        central.connect(peripheral)
+        setDeadline(12) { [weak self] in
+            self?.connectionFailed("D100 connection timed out. Check power and other devices.")
+        }
+    }
+
+    private func clearCandidate() {
+        if let device { central?.cancelPeripheralConnection(device) }
+        device = nil
+        trainerModel = nil
+        joinedExistingLink = false
+        pendingFTMS = nil
+        pendingModelRead = nil
+        sharedProfile = nil
+        controlPoint = nil
+        targetFeatures = nil
+        controlSubscribed = false
+        telemetrySubscribed = false
+        completedRanges.removeAll()
+        deviceName = nil
+        firmware = nil
+        telemetryExpiry?.invalidate()
+        power = nil
+        speed = nil
+        cadence = nil
+        powerRange = nil
+        resistanceRange = nil
+        inclinationRange = nil
+    }
+
+    private func connectionFailed(_ message: String) {
+        if joinedExistingLink, !ready, let discoveryEnd, discoveryEnd > Date() {
+            clearCandidate()
+            findTrainer(checkConnected: false)
+        } else {
+            close(message)
+        }
     }
 
     private func verifyModel(_ model: String?, peripheral: CBPeripheral) {
@@ -274,22 +337,33 @@ final class Trainer: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         pendingFTMS = nil
         guard TrainerIdentity.isD100(name: deviceName ?? "", model: model) else {
             rejectedDevices.insert(peripheral.identifier)
-            central?.cancelPeripheralConnection(peripheral)
-            device = nil
-            deviceName = nil
-            firmware = nil
-            scanForTrainer()
+            clearCandidate()
+            findTrainer()
             return
+        }
+        trainerModel = model
+        if joinedExistingLink {
+            sharedProfile = rangeCache.load(for: peripheral.identifier, model: model, firmware: firmware)
+                ?? FTMS.SharedD100Profile(model: model, firmware: firmware)
         }
         let characteristics = ["2ACC", "2AD2", "2AD5", "2AD6", "2AD8", "2AD9", "2ADA"]
         peripheral.discoverCharacteristics(characteristics.map { CBUUID(string: $0) }, for: service)
+    }
+
+    private func readModel(from peripheral: CBPeripheral) {
+        if let model = pendingModelRead {
+            pendingModelRead = nil
+            peripheral.readValue(for: model)
+        } else {
+            verifyModel(nil, peripheral: peripheral)
+        }
     }
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         switch central.state {
         case .poweredOn:
             guard connecting, device == nil else { return }
-            scanForTrainer()
+            findTrainer()
         case .poweredOff: close("Turn on Bluetooth to connect")
         case .unauthorized: close("Allow D100 Bar in System Settings → Privacy & Security → Bluetooth")
         case .unsupported: close("Bluetooth LE is unavailable")
@@ -304,13 +378,7 @@ final class Trainer: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         guard connecting, device == nil, !rejectedDevices.contains(peripheral.identifier) else { return }
         let name = advertisementData[CBAdvertisementDataLocalNameKey] as? String ?? peripheral.name ?? ""
         guard TrainerIdentity.isCandidate(name) else { return }
-        central.stopScan()
-        device = peripheral
-        deviceName = name
-        peripheral.delegate = self
-        status = "Connecting to \(name)…"
-        central.connect(peripheral)
-        setDeadline(12) { [weak self] in self?.close("D100 connection timed out. Close other trainer apps.") }
+        connect(to: peripheral, name: name, sharingLink: false)
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
@@ -320,18 +388,18 @@ final class Trainer: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
-        if peripheral === device { close(error?.localizedDescription ?? "Could not connect to D100") }
+        if peripheral === device { connectionFailed(error?.localizedDescription ?? "Could not connect to D100") }
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
-        if peripheral === device { close("Trainer connection lost") }
+        if peripheral === device { connectionFailed("Trainer connection lost") }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
         guard peripheral === device else { return }
         guard let services = peripheral.services,
               let service = services.first(where: { $0.uuid == ftmsService }), error == nil else {
-            close("The trainer did not expose Bluetooth FTMS")
+            connectionFailed("The trainer did not expose Bluetooth FTMS")
             return
         }
         pendingFTMS = service
@@ -346,13 +414,11 @@ final class Trainer: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         guard peripheral === device else { return }
         let characteristics = service.characteristics ?? []
         if service.uuid == deviceInfo {
+            pendingModelRead = characteristics.first(where: { $0.uuid == CBUUID(string: "2A24") })
             if let revision = characteristics.first(where: { $0.uuid == CBUUID(string: "2A26") }) {
                 peripheral.readValue(for: revision)
-            }
-            if let model = characteristics.first(where: { $0.uuid == CBUUID(string: "2A24") }) {
-                peripheral.readValue(for: model)
             } else {
-                verifyModel(nil, peripheral: peripheral)
+                readModel(from: peripheral)
             }
             return
         }
@@ -363,6 +429,22 @@ final class Trainer: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
             return
         }
         controlPoint = control
+        if joinedExistingLink {
+            // A range read stalled the shared link on D100 firmware 0.108, causing
+            // macOS to disconnect both apps. Use the limits measured on a direct link.
+            powerRange = sharedProfile?.power
+            resistanceRange = sharedProfile?.resistance
+            inclinationRange = sharedProfile?.inclination
+            for characteristic in characteristics {
+                switch characteristic.uuid.uuidString {
+                case "2AD2": peripheral.setNotifyValue(true, for: characteristic)
+                case "2AD9", "2ADA":
+                    if sharedProfile != nil { peripheral.setNotifyValue(true, for: characteristic) }
+                default: break
+                }
+            }
+            return
+        }
         let rangeIDs: Set<String> = ["2AD5", "2AD6", "2AD8"]
         let available = Set(characteristics.map { $0.uuid.uuidString })
         completedRanges.formUnion(rangeIDs.subtracting(available))
@@ -376,12 +458,18 @@ final class Trainer: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
-        guard peripheral === device, characteristic === controlPoint else { return }
-        guard characteristic.isNotifying, error == nil else {
-            close("Could not subscribe to FTMS control replies")
+        guard peripheral === device else { return }
+        if characteristic === controlPoint {
+            guard characteristic.isNotifying, error == nil else {
+                close("Could not subscribe to FTMS control replies")
+                return
+            }
+            controlSubscribed = true
+        } else if characteristic.uuid == CBUUID(string: "2AD2") {
+            telemetrySubscribed = characteristic.isNotifying && error == nil
+        } else {
             return
         }
-        controlSubscribed = true
         markReady()
     }
 
@@ -409,6 +497,7 @@ final class Trainer: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
             if let value { handleReply(value) }
         case "2AD2":
             guard let value, let telemetry = FTMS.Telemetry(value) else { return }
+            telemetrySubscribed = true
             power = telemetry.power
             speed = telemetry.speed
             cadence = telemetry.cadence
@@ -431,6 +520,7 @@ final class Trainer: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
             verifyModel(value.flatMap { String(data: $0, encoding: .utf8) }, peripheral: peripheral)
         case "2A26":
             firmware = value.flatMap { String(data: $0, encoding: .utf8) }
+            readModel(from: peripheral)
         default: break
         }
         markReady()

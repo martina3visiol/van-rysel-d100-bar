@@ -58,3 +58,26 @@ check(!TrainerIdentity.isD100(name: "VanRysel-HT-A1B2", model: "D500"), "reject 
 check(TrainerIdentity.isD100(name: "Van Rysel D100", model: nil), "recognize an explicit name")
 check(!TrainerIdentity.isD100(name: "Van Rysel D100", model: "D500"), "reject a conflicting model")
 print("8 trainer identity checks passed")
+
+let sharedProfile = FTMS.SharedD100Profile(model: "355194", firmware: "0.108")
+check(sharedProfile?.power == powerRange, "shared-link ERG range matches the measured direct-link range")
+check(sharedProfile?.resistance?.contains(100) == true, "shared-link resistance supports the measured maximum")
+check(sharedProfile?.inclination?.contains(60) == true, "shared-link inclination supports the measured maximum")
+check(FTMS.SharedD100Profile(model: "355194", firmware: "0.109") == nil, "do not assume limits for unknown firmware")
+check(FTMS.SharedD100Profile(model: "338332", firmware: "0.108") == nil, "do not assume limits for unknown hardware")
+print("5 shared D100 profile checks passed")
+
+let suite = "D100Bar.Tests." + UUID().uuidString
+let preferences = UserDefaults(suiteName: suite)!
+defer { preferences.removePersistentDomain(forName: suite) }
+let cache = FTMS.RangeCache(preferences: preferences)
+let firstTrainer = UUID()
+let otherTrainer = UUID()
+let measured = FTMS.SharedD100Profile(power: powerRange, resistance: nil, inclination: nil)
+check(cache.load(for: firstTrainer, model: "338332", firmware: "0.109") == nil, "new users start without learned limits")
+cache.save(measured, for: firstTrainer, model: "338332", firmware: "0.109")
+check(cache.load(for: firstTrainer, model: "338332", firmware: "0.109") == measured, "a direct reading enables sharing on another D100 revision")
+check(cache.load(for: otherTrainer, model: "338332", firmware: "0.109") == nil, "limits are not shared across trainers")
+check(cache.load(for: firstTrainer, model: "338332", firmware: "0.110") == nil, "firmware updates require freshly measured limits")
+check(cache.load(for: firstTrainer, model: "355194", firmware: "0.109") == nil, "a different reported model cannot reuse learned limits")
+print("5 per-trainer range-cache checks passed")

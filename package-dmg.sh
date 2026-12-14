@@ -4,7 +4,7 @@ cd "$(dirname "$0")"
 
 bash build.sh
 version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' Info.plist)
-dmg="build/D100Bar-${version}-macOS-arm64.dmg"
+dmg="build/D100Bar-${version}-macOS-universal.dmg"
 stage=$(mktemp -d "$PWD/build/dmg-stage.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 

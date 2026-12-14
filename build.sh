@@ -14,9 +14,15 @@ if [ ! -f "$icon" ] || [ Assets/D100Icon.png -nt "$icon" ]; then
     done
     iconutil -c icns "$iconset" -o "$icon"
 fi
-swiftc -swift-version 5 -O -parse-as-library -target arm64-apple-macosx13.0 \
-    Sources/FTMS.swift Sources/Trainer.swift Sources/TrainerIcon.swift Sources/D100BarApp.swift \
-    Sources/TrainerIdentity.swift Sources/PowerEdit.swift Sources/PowerShortcuts.swift Sources/PowerToast.swift -o "$app/Contents/MacOS/D100Bar"
+for architecture in arm64 x86_64; do
+    swiftc -swift-version 5 -O -parse-as-library -target "$architecture-apple-macosx13.0" \
+        Sources/FTMS.swift Sources/Trainer.swift Sources/TrainerIcon.swift Sources/D100BarApp.swift \
+        Sources/TrainerIdentity.swift Sources/PowerEdit.swift Sources/PowerShortcuts.swift Sources/PowerToast.swift \
+        -o "build/D100Bar-$architecture"
+done
+xcrun lipo -create build/D100Bar-arm64 build/D100Bar-x86_64 -output "$app/Contents/MacOS/D100Bar"
+architectures=$(xcrun lipo -archs "$app/Contents/MacOS/D100Bar")
+[[ " $architectures " == *" arm64 "* && " $architectures " == *" x86_64 "* ]]
 cp Info.plist "$app/Contents/Info.plist"
 cp "$icon" "$app/Contents/Resources/D100Icon.icns"
 cp LICENSE "$app/Contents/Resources/LICENSE"
