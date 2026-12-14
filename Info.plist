@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+    <key>CFBundleExecutable</key><string>D100Bar</string>
+    <key>CFBundleIdentifier</key><string>it.traininglife.D100Bar</string>
+    <key>CFBundleName</key><string>D100 Bar</string>
+    <key>CFBundleDisplayName</key><string>D100 Bar</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleIconFile</key><string>D100Icon.icns</string>
+    <key>CFBundleShortVersionString</key><string>1.2.0</string>
+    <key>CFBundleVersion</key><string>8</string>
+    <key>LSMinimumSystemVersion</key><string>13.0</string>
+    <key>LSUIElement</key><true/>
+    <key>NSBluetoothAlwaysUsageDescription</key><string>D100 Bar uses Bluetooth to read and control your Van Rysel D100 trainer.</string>
+</dict></plist>
