@@ -4,7 +4,7 @@ D100 Bar is a macOS menu bar app for controlling a Van Rysel D100 trainer over B
 
 ## Download
 
-Download [D100 Bar 1.2.4 for macOS](https://github.com/martina3visiol/van-rysel-d100-bar/releases/download/v1.2.4/D100Bar-1.2.4-macOS-universal.dmg), open the disk image, and drag **D100 Bar** into **Applications**. Launch the app and click the trainer icon in the menu bar.
+Download [D100 Bar 1.2.5 for macOS](https://github.com/martina3visiol/van-rysel-d100-bar/releases/download/v1.2.5/D100Bar-1.2.5-macOS-universal.dmg), open the disk image, and drag **D100 Bar** into **Applications**. Launch the app and click the trainer icon in the menu bar.
 
 The disk image contains an ad hoc-signed build. This release has no Developer ID signature or Apple notarization, so Gatekeeper can block it on first launch. See [Apple's guidance for opening downloaded apps](https://support.apple.com/en-us/102445), or build the app locally from source.
 
@@ -14,7 +14,7 @@ The disk image contains an ad hoc-signed build. This release has no Developer ID
 | :---: | :---: |
 | <img src="docs/screenshots/erg.png" alt="ERG panel showing an adjustable 150 watt target" width="325"> | <img src="docs/screenshots/slope.png" alt="Slope panel showing a 3 percent gradient" width="325"> |
 
-Both panels show example readings.
+Both panels show example readings. The ERG screenshots show the earlier layout. In version 1.2.5, **+** sits above each digit and **−** below it.
 
 ## Ride in Zwift while D100 Bar controls the trainer
 
@@ -52,10 +52,16 @@ During the ride, Zwift shows power from your meter and D100 Bar shows power repo
 
 These screenshots were cropped and redacted to remove personal details. The panel capture shows the updated trainer glyph.
 
+## Reply timeouts
+
+After 3 seconds without a matching FTMS reply, D100 Bar warns you and discards queued changes. It waits 3 more seconds for the outstanding reply. If it still has no confirmation, it attempts one reconnect to the same trainer. The previous load may still be active. Select a new target or press **Stop**. D100 Bar never replays the old target on reconnect. A timeout during Stop or Disconnect ends the session with a warning and no automatic reconnect.
+
+To inspect command bytes, Bluetooth write acknowledgements, FTMS replies and elapsed milliseconds on this Mac, run `/usr/bin/log show --last 2h --style compact --predicate 'subsystem == "it.traininglife.D100Bar" AND category == "FTMS"'`. The local system log includes target values in the command bytes.
+
 ## Controls
 
-- **ERG** applies each valid target as soon as you change a digit. Each **−** or **+** changes only its own digit. Double-click at the edge to wrap from 0 to 9 or from 9 to 0. The tested D100 reports a target range of **50–600 W**. If an intermediate edit falls outside the range, keep changing digits until the value is valid.
-- **⌥Z** lowers the target by 10 W and **⌥X** raises it by 10 W. The first step is immediate. Hold either shortcut for **1 second** to repeat every **0.5 seconds**. The on-screen toast shows the requested target and when the trainer confirms it. Use **Power shortcuts** in the panel to turn the shortcuts off.
+- **ERG** updates the display immediately and sends the last valid target after 400 ms without another edit. An invalid edit cancels the pending change. Each **−** or **+** changes only its own digit. Double-click at the edge to wrap from 0 to 9 or from 9 to 0. The tested D100 reports a target range of **50–600 W**. If an intermediate edit falls outside the range, keep changing digits until the value is valid.
+- **⌥Z** lowers the target by 10 W and **⌥X** raises it by 10 W. The display changes immediately. Shortcut edits use the same 400 ms delay. Hold either shortcut for **1 second** to repeat every **0.5 seconds**. The on-screen toast shows the requested target and when the trainer confirms it. Use **Power shortcuts** in the panel to turn the shortcuts off.
 - **Resistance** lets you select a fixed level. **Slope** lets you select a simulated gradient. Press **Set resistance** or **Set slope** to apply the selected value.
 - **Stop** ends the active trainer command while keeping the connection and live readings available. **Disconnect** ends D100 Bar's connection. Another app on the Mac can keep using the shared Bluetooth link.
 

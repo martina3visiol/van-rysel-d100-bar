@@ -1,3 +1,4 @@
+import OSLog
 import Combine
 import CoreBluetooth
 import Foundation
@@ -46,6 +47,14 @@ final class Trainer: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     private var queue: [Operation] = []
     private var activeRequest: FTMS.Target?
     private var queuedPower: Int?
+    private let log = Logger(subsystem: "it.traininglife.D100Bar", category: "FTMS")
+    private var powerTimer: Timer?
+    private var sentAt = 0.0
+    private var writeAcknowledged = false
+    @Published private(set) var waitingForReply = false
+    private var loadUnknown = false
+    var canStop: Bool { ready && !closing && (busy || ownsControl || (loadUnknown && controlSubscribed)) }
+    private var recovering: CBPeripheral?
     private var closing = false
     private var deadline: Timer?
     private var telemetryExpiry: Timer?
@@ -72,8 +81,9 @@ final class Trainer: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     }
 
     var canAdjustPower: Bool {
-        guard ready, !closing, powerRange != nil else { return false }
+        guard ready, !closing, !waitingForReply, powerRange != nil else { return false }
         if busy {
+            if queuedPower != nil { return true }
             if case .power? = activeRequest { return true }
             return false
         }
@@ -82,14 +92,37 @@ final class Trainer: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
 
     @discardableResult
     func adjustPower(to watts: Int) -> Bool {
-        guard canAdjustPower, accepts(.power(watts)) else { return false }
-        if busy {
-            guard case .power(let activeWatts)? = activeRequest else { return false }
-            queuedPower = watts == activeWatts ? nil : watts
-            return true
+        guard canAdjustPower else { return false }
+        cancelEdits()
+        guard accepts(.power(watts)) else {
+            if inFlight == nil { busy = false; status = "Choose a valid power target" }
+            return false
         }
-        if started, confirmedWatts == watts { return true }
-        return apply(.power(watts))
+        queuedPower = watts
+        busy = true
+        status = "Editing \(watts) W…"
+        powerTimer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: false) { [weak self] _ in
+            self?.powerTimer = nil
+            self?.flushPower()
+        }
+        return true
+    }
+
+    private func cancelEdits() {
+        powerTimer?.invalidate()
+        powerTimer = nil
+        queuedPower = nil
+    }
+
+    private func flushPower() {
+        guard powerTimer == nil, inFlight == nil, let watts = queuedPower else { return }
+        queuedPower = nil
+        busy = false
+        if started, confirmedWatts == watts {
+            status = "\(watts) W confirmed"
+        } else {
+            apply(.power(watts))
+        }
     }
 
     @discardableResult
@@ -106,7 +139,20 @@ final class Trainer: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     }
 
     func stop() {
-        guard ready, !closing, ownsControl || inFlight != nil else { return }
+        guard ready, !closing else { return }
+        cancelEdits()
+        if loadUnknown && controlSubscribed && !ownsControl && inFlight == nil {
+            busy = true
+            status = "Requesting control to stop…"
+            queue = [Operation(bytes: [0x00]), Operation(bytes: [0x08, 0x01])]
+            sendNext()
+            return
+        }
+        guard ownsControl || inFlight != nil else {
+            busy = false
+            status = "Power edit cancelled"
+            return
+        }
         enqueueStop()
     }
 
@@ -121,7 +167,7 @@ final class Trainer: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     private func enqueueStop() {
         guard inFlight?.bytes.first != 0x08, queue.first?.bytes.first != 0x08 else { return }
         activeRequest = nil
-        queuedPower = nil
+        cancelEdits()
         queue = [Operation(bytes: [0x08, 0x01])]
         status = "Stopping…"
         busy = true
@@ -138,15 +184,13 @@ final class Trainer: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     }
 
     private func sendNext() {
-        guard inFlight == nil, let device, let controlPoint else { return }
+        guard inFlight == nil else { return }
         guard !queue.isEmpty else {
             if closing { close("Disconnected") }
             else {
-                let nextPower = queuedPower
-                queuedPower = nil
                 activeRequest = nil
-                busy = false
-                if let nextPower { _ = adjustPower(to: nextPower) }
+                busy = queuedPower != nil
+                flushPower()
             }
             return
         }
@@ -155,37 +199,98 @@ final class Trainer: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
             if closing { close("Disconnected") }
             else {
                 busy = false
-                status = "Ready"
+                status = "Stop unconfirmed · Control unavailable"
             }
             return
         }
         inFlight = operation
+        sentAt = ProcessInfo.processInfo.systemUptime
+        writeAcknowledged = false
+        log.notice("Send bytes=\(operation.bytes.description, privacy: .public) shared=\(self.joinedExistingLink)")
+        setDeadline(3) { [weak self] in self?.replyTimeout() }
+        #if TESTING
+        if let testWrite { testWrite(operation.bytes); return }
+        #endif
+        guard let device, let controlPoint else { close("Control unavailable"); return }
         device.writeValue(Data(operation.bytes), for: controlPoint, type: .withResponse)
-        setDeadline(3) { [weak self] in self?.close("No reply from the trainer. Control state is unknown.") }
+    }
+
+    private var elapsedMS: Int {
+        Int((ProcessInfo.processInfo.systemUptime - sentAt) * 1000)
+    }
+
+    private func replyTimeout() {
+        guard let opcode = inFlight?.bytes.first else { return }
+        log.error("Timeout op=\(opcode) ms=\(self.elapsedMS) writeAck=\(self.writeAcknowledged)")
+        loadUnknown = true
+        let stopping = opcode == 0x08 || queue.first?.bytes.first == 0x08
+        if closing || stopping {
+            close("Stop unconfirmed. Trainer load unknown.")
+            return
+        }
+        if !waitingForReply {
+            waitingForReply = true
+            cancelEdits()
+            activeRequest = nil
+            queue.removeAll()
+            target = nil
+            status = "Waiting for trainer confirmation · Load unknown"
+            setDeadline(3) { [weak self] in self?.replyTimeout() }
+            return
+        }
+        let previous = device
+        close("No confirmation · Load unknown")
+        // Wait for CoreBluetooth to finish cancelling this session before rejoining it.
+        guard let previous else { return }
+        recovering = previous
+        connecting = true
+        status = "Reconnecting · Load unknown"
+        setDeadline(5) { [weak self] in self?.close("Reconnect failed · Load unknown") }
+    }
+
+    #if TESTING
+    var testWrite: (([UInt8]) -> Void)?
+    func simulateReady(_ range: FTMS.Range) { ready = true; powerRange = range; controlSubscribed = true }
+    func simulateReply(_ bytes: [UInt8]) { handleReply(Data(bytes)) }
+    func expireDeadline() { deadline?.fire() }
+    func finishEditing() { powerTimer?.fire() }
+    #endif
+
+    private func recordWrite(_ error: Error?) {
+        log.notice("Write op=\(self.inFlight?.bytes.first ?? 255) ms=\(self.elapsedMS) error=\((error as NSError?)?.code ?? 0)")
+        if let error { close("Bluetooth write failed · \(error.localizedDescription)") }
+        else { writeAcknowledged = true }
     }
 
     private func handleReply(_ value: Data) {
+        log.notice("Reply bytes=\(Array(value).description, privacy: .public) ms=\(self.elapsedMS) pending=\(self.inFlight != nil)")
         guard let operation = inFlight, let opcode = operation.bytes.first,
               let result = FTMS.reply(value, for: opcode) else { return }
         deadline?.invalidate()
         inFlight = nil
+        let late = waitingForReply
+        waitingForReply = false
 
         if result == 1 {
             switch opcode {
             case 0x00: ownsControl = true
-            case 0x07: started = true
+            case 0x07: started = true; loadUnknown = false
             case 0x08:
                 started = false
+                loadUnknown = false
                 target = nil
                 status = "Stopped"
             default:
-                target = operation.target
+                target = late && !started ? nil : operation.target
+                if started { loadUnknown = false }
             }
-            if queue.isEmpty, opcode != 0x08, let target {
+            if late && queue.isEmpty {
+                status = target.map { "\($0.label) confirmed late" } ?? "Late reply · Select a new target"
+            } else if queue.isEmpty, opcode != 0x08, let target {
                 status = "\(target.label) confirmed"
             }
         } else {
-            queuedPower = nil
+            cancelEdits()
             let pendingStop = queue.first?.bytes.first == 0x08
             if result == 5 {
                 ownsControl = false
@@ -217,6 +322,8 @@ final class Trainer: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
 
     private func close(_ message: String) {
         deadline?.invalidate()
+        recovering = nil
+        waitingForReply = false
         central?.stopScan()
         ready = false
         clearCandidate()
@@ -225,7 +332,7 @@ final class Trainer: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         inFlight = nil
         queue.removeAll()
         activeRequest = nil
-        queuedPower = nil
+        cancelEdits()
         ownsControl = false
         started = false
         connecting = false
@@ -254,9 +361,13 @@ final class Trainer: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
             }
         }
         deadline?.invalidate()
+        let recovered = recovering != nil
+        recovering = nil
         connecting = false
         ready = true
-        if joinedExistingLink {
+        if (recovered || loadUnknown) && powerRange != nil {
+            status = "Reconnected · Load unknown · Select a new target"
+        } else if joinedExistingLink {
             status = sharedProfile == nil ? "Shared Bluetooth · Read only" : "Ready · Shared Bluetooth"
         } else {
             status = "Ready"
@@ -324,7 +435,7 @@ final class Trainer: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     }
 
     private func connectionFailed(_ message: String) {
-        if joinedExistingLink, !ready, let discoveryEnd, discoveryEnd > Date() {
+        if recovering == nil, joinedExistingLink, !ready, let discoveryEnd, discoveryEnd > Date() {
             clearCandidate()
             findTrainer(checkConnected: false)
         } else {
@@ -336,6 +447,7 @@ final class Trainer: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         guard let service = pendingFTMS else { return }
         pendingFTMS = nil
         guard TrainerIdentity.isD100(name: deviceName ?? "", model: model) else {
+            guard recovering == nil else { close("Could not verify D100"); return }
             rejectedDevices.insert(peripheral.identifier)
             clearCandidate()
             findTrainer()
@@ -362,20 +474,20 @@ final class Trainer: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         switch central.state {
         case .poweredOn:
-            guard connecting, device == nil else { return }
+            guard connecting, device == nil, recovering == nil else { return }
             findTrainer()
         case .poweredOff: close("Turn on Bluetooth to connect")
         case .unauthorized: close("Allow D100 Bar in System Settings → Privacy & Security → Bluetooth")
         case .unsupported: close("Bluetooth LE is unavailable")
         case .resetting:
-            if device != nil { close("Bluetooth reset. Reconnect to the trainer.") }
+            if device != nil || recovering != nil { close("Bluetooth reset. Reconnect to the trainer.") }
         default: break
         }
     }
 
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
                         advertisementData: [String: Any], rssi RSSI: NSNumber) {
-        guard connecting, device == nil, !rejectedDevices.contains(peripheral.identifier) else { return }
+        guard connecting, device == nil, recovering == nil, !rejectedDevices.contains(peripheral.identifier) else { return }
         let name = advertisementData[CBAdvertisementDataLocalNameKey] as? String ?? peripheral.name ?? ""
         guard TrainerIdentity.isCandidate(name) else { return }
         connect(to: peripheral, name: name, sharingLink: false)
@@ -392,7 +504,15 @@ final class Trainer: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
-        if peripheral === device { connectionFailed("Trainer connection lost") }
+        if device == nil, peripheral === recovering, central.state == .poweredOn {
+            let shared = central.retrieveConnectedPeripherals(withServices: [ftmsService, cyclingPowerService])
+                .contains { $0.identifier == peripheral.identifier }
+            log.notice("Recover same trainer shared=\(shared)")
+            connect(to: peripheral, name: peripheral.name ?? "D100", sharingLink: shared)
+        } else if peripheral === device {
+            log.error("Disconnected error=\((error as NSError?)?.code ?? 0)")
+            connectionFailed("Trainer connection lost")
+        }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
@@ -474,9 +594,7 @@ final class Trainer: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     }
 
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
-        if peripheral === device, characteristic === controlPoint, let error {
-            close("Bluetooth write failed · \(error.localizedDescription)")
-        }
+        if peripheral === device, characteristic === controlPoint { recordWrite(error) }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
@@ -494,7 +612,9 @@ final class Trainer: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
             if id == "2AD6" { resistanceRange = range }
             if id == "2AD8" { powerRange = range }
         case "2AD9":
+            guard characteristic === controlPoint else { return }
             if let value { handleReply(value) }
+            else { log.error("Missing FTMS value error=\((error as NSError?)?.code ?? 0)") }
         case "2AD2":
             guard let value, let telemetry = FTMS.Telemetry(value) else { return }
             telemetrySubscribed = true
@@ -511,6 +631,8 @@ final class Trainer: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
             // Some D100 operations emit a normal Reset status before their reply.
             // Only treat an explicit Control Permission Lost as loss of ownership.
             if value?.first == 0xFF, inFlight == nil {
+                cancelEdits()
+                busy = false
                 ownsControl = false
                 started = false
                 target = nil

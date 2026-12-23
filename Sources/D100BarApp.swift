@@ -119,7 +119,7 @@ private struct TrainerPanel: View {
                     targets.digitClicks = DigitClicks()
                     trainer.stop()
                 }
-                    .disabled(!trainer.ready || (!trainer.busy && trainer.target == nil))
+                    .disabled(!trainer.canStop)
                 Spacer()
                 if let target = trainer.target {
                     Text(target.label).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
@@ -183,7 +183,7 @@ private struct TrainerPanel: View {
     private func powerDigit(place: Int, name: String) -> some View {
         let digit = targets.watts / place % 10
         return VStack(spacing: 4) {
-            digitButton(place: place, name: name, change: -1)
+            digitButton(place: place, name: name, change: 1)
 
             Text("\(digit)")
                 .font(.system(size: 30, weight: .semibold, design: .monospaced))
@@ -192,7 +192,7 @@ private struct TrainerPanel: View {
                 .accessibilityLabel(name)
                 .accessibilityValue("\(digit)")
 
-            digitButton(place: place, name: name, change: 1)
+            digitButton(place: place, name: name, change: -1)
         }
     }
 
@@ -292,6 +292,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         }.store(in: &subscriptions)
         trainer.$ready.removeDuplicates().sink { [weak self] ready in
             self?.shortcuts.setConnected(ready)
+        }.store(in: &subscriptions)
+        trainer.$waitingForReply.removeDuplicates().sink { [weak self] waiting in
+            if waiting {
+                self?.shortcuts.cancelRepeat()
+                self?.toast.showTimeout()
+            }
         }.store(in: &subscriptions)
         trainer.objectWillChange.sink { [weak self] in
             DispatchQueue.main.async {

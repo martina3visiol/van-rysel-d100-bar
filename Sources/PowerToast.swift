@@ -3,6 +3,7 @@ import AppKit
 /// A non-interactive HUD that never activates D100 Bar or steals key focus.
 final class PowerToast {
     private let panel: NSPanel
+    private let title = NSTextField(labelWithString: "D100 · ERG")
     private let value = NSTextField(labelWithString: "")
     private let detail = NSTextField(labelWithString: "")
     private var dismissal: DispatchWorkItem?
@@ -24,7 +25,6 @@ final class PowerToast {
         background.wantsLayer = true
         background.layer?.cornerRadius = 20
         background.layer?.masksToBounds = true
-        let title = NSTextField(labelWithString: "D100 · ERG")
         title.font = .systemFont(ofSize: 11, weight: .semibold)
         title.textColor = .secondaryLabelColor
         value.font = .monospacedDigitSystemFont(ofSize: 38, weight: .medium)
@@ -45,9 +45,22 @@ final class PowerToast {
     }
 
     func show(watts: Int, confirmed: Bool) {
+        title.stringValue = "D100 · ERG"
         target = watts
         value.stringValue = "\(watts) W"
         detail.stringValue = confirmed ? "Confirmed by trainer" : "Applying…"
+        present()
+    }
+
+    func showTimeout() {
+        target = nil
+        title.stringValue = "D100 · Load unknown"
+        value.stringValue = "…"
+        detail.stringValue = "Waiting for trainer confirmation"
+        present()
+    }
+
+    private func present() {
         let screen = NSScreen.main ?? NSScreen.screens.first
         guard let screen else { return }
         let area = screen.visibleFrame
@@ -64,7 +77,11 @@ final class PowerToast {
     }
 
     func update(confirmedWatts: Int?, busy: Bool, status: String) {
-        guard panel.isVisible, !busy, let target else { return }
+        guard panel.isVisible, !busy else { return }
+        guard let target else {
+            panel.orderOut(nil)
+            return
+        }
         detail.stringValue = target == confirmedWatts ? "Confirmed by trainer" : status
     }
 }
